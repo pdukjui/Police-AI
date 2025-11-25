@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบวิเคราะห์เอกสารคดี (UI/Display Refactor)</title>
+    
+    <!-- Tailwind CSS (สำหรับจัดรูปแบบให้สวยงามและรองรับมือถือ) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- PDF.js (สำหรับแสดงตัวอย่างและแปลงหน้า PDF เป็นรูปภาพ) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    </script>
+
+    <!-- Fonts & Icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        body { font-family: 'Sarabun', sans-serif; background-color: #f0fdf4; } 
+        /* CSS สำหรับ Loading Spinner */
+        .loader {
+            border: 3px solid #e2e8f0;
+            border-radius: 50%;
+            border-top: 3px solid #16a34a; 
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        /* สไตล์ Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        /* กำหนดขนาดสูงสุดของ Canvas เพื่อให้ดูดีใน Grid */
+        #pdf-pages-container canvas { max-width: 100%; height: auto; }
+    </style>
+</head>
+<body class="text-slate-800 min-h-screen flex flex-col">
+
+    <!-- Navbar -->
+    <nav class="bg-white shadow-sm border-b border-slate-200 sticky top-0 z-40">
+        <div class="max-w-7xl mx-auto px-4">
+            <div class="flex justify-between items-center h-16">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 bg-green-600 rounded-lg flex items-center justify-center text-white shadow-md">
+                        <i class="fa-solid fa-robot text-xl"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-xl font-bold text-slate-800 leading-tight">ระบบอ่านบันทึกจับกุมด้วย AI <span class="text-xs font-normal text-slate-400">v7.0</span></h1>
+                        <p class="text-xs text-green-600 font-semibold"><i class="fa-solid fa-check-circle"></i> เชื่อมต่อ API แล้ว (พร้อมใช้งาน)</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content (ใช้ Grid Layout เพื่อให้รองรับมือถือและ Desktop) -->
+    <main class="flex-grow max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6 h-[calc(100vh-64px)]">
+        
+        <!-- Left: Upload and Preview Section -->
+        <div class="flex flex-col gap-4 h-full">
+            <!-- Drop Zone / Upload Button -->
+            <div id="drop-zone" 
+                 class="bg-white border-2 border-dashed border-green-200 rounded-xl p-6 text-center cursor-pointer hover:border-green-500 hover:bg-green-50 transition-all group shrink-0"
+                 onclick="document.getElementById('file-upload').click()">
+                <input type="file" id="file-upload" class="hidden" accept="application/pdf, image/*" onchange="handleFileSelect(event)">
+                <div class="w-12 h-12 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-2 group-hover:scale-110 transition-transform">
+                    <i class="fa-solid fa-file-import text-xl"></i>
+                </div>
+                <h3 class="text-slate-700 font-semibold">อัปโหลดเอกสารคดี / บันทึกจับกุม</h3>
+                <p class="text-slate-400 text-xs mt-1">รองรับไฟล์ PDF และรูปภาพ</p>
+            </div>
+
+            <!-- Analyze Button (NEW LOCATION) -->
+            <button id="analyze-btn" onclick="processDocument()" disabled 
+                    class="w-full py-3 bg-slate-300 text-slate-500 rounded-xl font-bold text-lg shadow-sm cursor-not-allowed transition-all flex items-center justify-center gap-2 shrink-0">
+                <i class="fa-solid fa-bolt"></i> เริ่มวิเคราะห์ข้อมูล (หน้าแรก)
+            </button>
+            
+            <!-- Document Preview Area (แสดงหลายหน้า) -->
+            <div class="flex-grow bg-slate-200 rounded-xl border border-slate-300 relative overflow-y-auto flex flex-col items-center p-4 space-y-4">
+                <div id="preview-placeholder" class="text-slate-400 text-center p-10">
+                    <i class="fa-regular fa-file-alt text-4xl mb-2"></i>
+                    <p>ตัวอย่างเอกสารจะปรากฏที่นี่</p>
+                </div>
+                
+                <!-- Container สำหรับแสดงเฉพาะหน้าแรก -->
+                <div id="pdf-pages-container" class="w-full flex flex-col items-center space-y-4">
+                    <!-- Page 1 will be appended here -->
+                </div>
+
+                <!-- Show All Pages Button (NEW CONTROL) -->
+                <div id="show-all-container" class="w-full max-w-lg pt-4 pb-2 shrink-0 hidden">
+                    <button id="show-all-btn" onclick="showAllPages()" class="w-full py-2 px-4 text-sm bg-green-100 text-green-700 font-medium rounded-lg hover:bg-green-200 transition">
+                        <i class="fa-solid fa-arrow-down-long mr-1"></i> แสดงหน้าทั้งหมด (<span id="remaining-pages-count">0</span> หน้า)
+                    </button>
+                </div>
+                
+                <!-- Container สำหรับหน้าที่เหลือ (จะถูกซ่อนไว้ใน JS) -->
+                <div id="remaining-pages-container" class="w-full flex flex-col items-center space-y-4">
+                    <!-- Remaining pages will be appended here upon 'Show All' click -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Right: Result Section -->
+        <div class="bg-white rounded-xl shadow-lg border border-slate-200 flex flex-col h-full overflow-hidden">
+            <div class="px-6 py-4 border-b border-slate-100 bg-slate-50 flex justify-between items-center shrink-0">
+                <h2 class="font-bold text-lg text-slate-800">ผลการอ่านข้อมูล (AI)</h2>
+                <div id="status-badge" class="px-2 py-1 rounded text-xs font-medium bg-slate-200 text-slate-600">รอเอกสาร</div>
+            </div>
+
+            <div class="p-6 overflow-y-auto relative flex-grow">
+                <!-- Loading Overlay -->
+                <div id="loading-overlay" class="hidden absolute inset-0 bg-white/90 z-10 flex flex-col items-center justify-center">
+                    <div class="loader mb-3 border-t-green-600"></div>
+                    <p class="text-green-600 font-semibold animate-pulse">กำลังอ่านข้อมูล...</p>
+                    <p class="text-xs text-slate-500 mt-2">กำลังสกัดข้อมูลจากหน้าเอกสารแรก (แปลงตัวเลขไทยเป็นอาราบิก)...</p>
+                </div>
+
+                <!-- Result Form (อัปเดตช่องข้อมูลใหม่) -->
+                <form id="result-form" class="space-y-4 opacity-50 pointer-events-none transition-opacity">
+                    <!-- 1. เลขคดี -->
+                    <div>
+                        <label class="text-sm font-bold text-slate-700">1. เลขคดี / เลขคดีอาญา</label>
+                        <input type="text" id="res-case-no" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50 font-mono" placeholder="-">
+                    </div>
+                    
+                    <!-- 2. บัญชีของกลางลำดับที่ -->
+                    <div>
+                        <label class="text-sm font-bold text-slate-700">2. บัญชีของกลางลำดับที่</label>
+                        <input type="text" id="res-seized-item-number" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50 font-mono" placeholder="-">
+                    </div>
+
+                    <!-- 3. ชื่อผู้ต้องหา (พร้อมเลขบัตรประชาชน) -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="text-sm font-bold text-slate-700">3. ชื่อผู้ต้องหา</label>
+                            <input type="text" id="res-suspect" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50 font-bold text-green-700" placeholder="-">
+                        </div>
+                        <div>
+                            <label class="text-sm font-bold text-slate-700">3.1 เลขบัตรประจำตัวประชาชน</label>
+                            <input type="text" id="res-suspect-id" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50 font-mono" placeholder="-">
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-4">
+                        <!-- 4. วันที่จับกุม -->
+                        <div>
+                            <label class="text-sm font-bold text-slate-700">4. วันที่จับกุม</label>
+                            <input type="text" id="res-arrest-date" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50" placeholder="-">
+                        </div>
+                        <!-- 5. วันที่เกิดเหตุ -->
+                        <div>
+                            <label class="text-sm font-bold text-slate-700">5. วันที่เกิดเหตุ</label>
+                            <input type="text" id="res-incident-date" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50" placeholder="-">
+                        </div>
+                    </div>
+
+                    <!-- 6. ข้อกล่าวหา -->
+                    <div>
+                        <label class="text-sm font-bold text-slate-700">6. ข้อหา / ข้อกล่าวหา / โดยกล่าวหาว่า</label>
+                        <textarea id="res-charges" rows="3" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-yellow-50" placeholder="-"></textarea>
+                    </div>
+
+                    <!-- 7. ผู้จับกุม (จากส่วนของสั่งการให้....) -->
+                    <div>
+                        <label class="text-sm font-bold text-slate-700">7. ชื่อผู้จับ (จากส่วนของสั่งการให้....)</label>
+                        <textarea id="res-officer" rows="2" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-slate-50" placeholder="-"></textarea>
+                    </div>
+                    
+                    <!-- 8. ของกลาง -->
+                    <div>
+                        <label class="text-sm font-bold text-slate-700">8. พร้อมด้วยของกลาง</label>
+                        <textarea id="res-seized-items" rows="3" class="w-full mt-1 px-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-red-50" placeholder="-"></textarea>
+                    </div>
+
+                </form>
+                
+                <!-- Copy JSON Button -->
+                <div class="mt-6 pt-4 border-t flex justify-end">
+                     <button onclick="copyAllJSON()" class="text-sm text-green-600 hover:bg-green-50 px-3 py-2 rounded transition">
+                        <i class="fa-regular fa-copy"></i> Copy JSON
+                    </button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // --- CONFIGURATION & GLOBAL VARIABLES ---
+        const MY_API_KEY = 'AIzaSyDy0OxE8sryLXHyfvcspHtJlMndveY2YaE'; 
+        const MODEL_NAME = 'gemini-2.5-flash-preview-09-2025'; 
+
+        let base64Image = null; // Base64 ของหน้าแรกเท่านั้น (สำหรับส่ง API)
+        let allPdfPages = []; // เก็บ canvas และ label ของหน้า PDF ทั้งหมดที่เหลือ
+        const statusBadge = document.getElementById('status-badge');
+        const pdfPagesContainer = document.getElementById('pdf-pages-container');
+        const remainingPagesContainer = document.getElementById('remaining-pages-container');
+
+        // --- UTILITY: Thai Numeral to Arabic Numeral Converter ---
+        function thaiToArab(text) {
+            if (!text || typeof text !== 'string') return text;
+            const thaiNums = ['๐', '๑', '๒', '๓', '๔', '๕', '๖', '๗', '๘', '๙'];
+            const arabNums = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+            
+            let result = text;
+            for (let i = 0; i < thaiNums.length; i++) {
+                const regex = new RegExp(thaiNums[i], 'g');
+                result = result.replace(regex, arabNums[i]);
+            }
+            return result;
+        }
+
+        // --- UTILITY: Robust JSON Block Extractor ---
+        function extractJsonBlock(text) {
+            const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/);
+            if (jsonMatch && jsonMatch[1]) {
+                return jsonMatch[1].trim();
+            }
+            
+            const firstBrace = text.indexOf('{');
+            const lastBrace = text.lastIndexOf('}');
+            if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+                return text.substring(firstBrace, lastBrace + 1).trim();
+            }
+            return text.trim(); 
+        }
+
+        // --- FILE & PREVIEW HANDLERS ---
+        function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if (file) processFile(file);
+        }
+
+        async function processFile(file) {
+            document.getElementById('preview-placeholder').classList.add('hidden');
+            pdfPagesContainer.innerHTML = ''; // เคลียร์หน้าเดิม
+            remainingPagesContainer.innerHTML = ''; // เคลียร์หน้าที่ซ่อน
+            document.getElementById('show-all-container').classList.add('hidden'); // ซ่อนปุ่ม 'แสดงหน้าทั้งหมด'
+            allPdfPages = []; // Reset pages array
+            
+            statusBadge.innerText = "กำลังประมวลผล...";
+            statusBadge.className = "px-2 py-1 rounded text-xs font-medium bg-yellow-100 text-yellow-700";
+            document.getElementById('analyze-btn').disabled = true;
+
+            if (file.type === 'application/pdf') {
+                await renderPdf(file);
+            } else if (file.type.startsWith('image/')) {
+                // สำหรับไฟล์ภาพเดี่ยว (แสดงหน้าเดียว)
+                const img = document.createElement('img');
+                img.id = 'image-preview-single';
+                img.className = 'w-full max-w-lg shadow-xl border border-slate-300 object-contain';
+                pdfPagesContainer.appendChild(img);
+                
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    img.src = e.target.result;
+                    base64Image = e.target.result.split(',')[1];
+                    enableAnalyze();
+                };
+                reader.readAsDataURL(file);
+            } else {
+                alert('ไฟล์ไม่ถูกต้อง: กรุณาอัปโหลด PDF หรือไฟล์รูปภาพเท่านั้น');
+                document.getElementById('preview-placeholder').classList.remove('hidden');
+                statusBadge.innerText = "รอเอกสาร";
+                statusBadge.className = "px-2 py-1 rounded text-xs font-medium bg-slate-200 text-slate-600";
+            }
+        }
+
+        async function renderPdf(file) {
+            const fileReader = new FileReader();
+            fileReader.onload = async function() {
+                const typedarray = new Uint8Array(this.result);
+                try {
+                    const pdf = await pdfjsLib.getDocument(typedarray).promise;
+                    const numPages = pdf.numPages;
+                    base64Image = null; // Reset base64
+
+                    for (let i = 1; i <= numPages; i++) {
+                        const page = await pdf.getPage(i);
+                        const viewport = page.getViewport({ scale: 1.2 }); 
+                        
+                        const canvas = document.createElement('canvas');
+                        canvas.className = 'w-full max-w-lg shadow-xl border border-slate-300';
+                        canvas.id = `pdf-page-${i}`;
+                        canvas.height = viewport.height;
+                        canvas.width = viewport.width;
+                        
+                        const pageLabel = document.createElement('div');
+                        pageLabel.className = 'text-xs text-slate-500 font-medium mt-2';
+                        pageLabel.innerText = `หน้า ${i} / ${numPages}`;
+
+                        // Render page onto canvas
+                        await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+
+                        if (i === 1) {
+                            // 1. แสดงหน้าแรกทันที
+                            pdfPagesContainer.appendChild(pageLabel);
+                            pdfPagesContainer.appendChild(canvas);
+                            // 2. เก็บ base64 ของหน้าแรกสำหรับ API
+                            base64Image = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+                        } else {
+                            // 3. เก็บหน้าที่เหลือไว้ใน Array
+                            allPdfPages.push({ label: pageLabel, canvas: canvas });
+                        }
+                    }
+                    
+                    // 4. แสดงปุ่ม 'แสดงหน้าทั้งหมด' หากมีมากกว่า 1 หน้า
+                    if (numPages > 1) {
+                        document.getElementById('remaining-pages-count').innerText = numPages - 1;
+                        document.getElementById('show-all-container').classList.remove('hidden');
+                    }
+
+                    if (base64Image) {
+                        enableAnalyze();
+                    } else {
+                        alert('ไม่สามารถแปลงหน้าแรกของ PDF เป็นรูปภาพได้');
+                    }
+
+                } catch (err) {
+                    console.error("PDF Render Error:", err);
+                    alert('เกิดข้อผิดพลาดในการอ่าน PDF');
+                }
+            };
+            fileReader.readAsArrayBuffer(file);
+        }
+        
+        // --- NEW FUNCTION: Show All Remaining Pages ---
+        function showAllPages() {
+            allPdfPages.forEach(page => {
+                // Append all remaining pages to the dedicated container
+                remainingPagesContainer.appendChild(page.label);
+                remainingPagesContainer.appendChild(page.canvas);
+            });
+            // Hide the 'Show All' button after displaying
+            document.getElementById('show-all-container').classList.add('hidden');
+            allPdfPages = []; // Clear array
+        }
+
+
+        function enableAnalyze() {
+            const btn = document.getElementById('analyze-btn');
+            btn.disabled = false;
+            btn.className = "w-full py-3 bg-green-600 text-white rounded-xl font-bold text-lg shadow-lg hover:bg-green-700 cursor-pointer transition-all flex items-center justify-center gap-2 shrink-0";
+            statusBadge.innerText = "พร้อมวิเคราะห์";
+            statusBadge.className = "px-2 py-1 rounded text-xs font-medium bg-green-100 text-green-700";
+        }
+
+        // --- GEMINI AI INTEGRATION (with Retry Logic) ---
+        async function processDocument() {
+            if (!MY_API_KEY || !base64Image) return alert("กรุณาอัปโหลดเอกสารก่อนเริ่มวิเคราะห์");
+
+            document.getElementById('loading-overlay').classList.remove('hidden');
+            document.getElementById('result-form').classList.add('opacity-50', 'pointer-events-none');
+            statusBadge.innerText = "AI กำลังอ่าน...";
+
+            // PROMPT ที่ถูกแก้ไขและจัดลำดับใหม่ตามที่ร้องขอ
+            const prompt = `
+                Extract data from this Thai police document image (criminal report/arrest record) into JSON. 
+                Search for the suspect's ID on sections like "ได้ร่วมกันจับกุม" or the registration data page.
+                
+                {
+                  "case_number": "1. เลขคดี/อาญา (or -)",
+                  "seized_item_number": "2. บัญชีของกลางลำดับที่ (or -)",
+                  "suspect_name": "3. ชื่อผู้ต้องหา (Name only)", 
+                  "suspect_id": "3.1 เลขบัตรประจำตัวประชาชน (13 digits or -)", 
+                  "arrest_date": "4. วันที่จับกุม (Thai format)", 
+                  "incident_date": "5. วันที่เกิดเหตุ (Thai format)", 
+                  "charges": "6. ข้อหา/ข้อกล่าวหา/โดยกล่าวหาว่า (Summary of the charge)", 
+                  "officer": "7. ชื่อผู้จับ (จากส่วนของคำสั่ง/สั่งการให้... Name only)", 
+                  "seized_items": "8. พร้อมด้วยของกลาง (List or description of seized items)"
+                }
+                
+                Return JSON only. If any field is not found or is unclear, use "-" for its value.
+            `;
+            
+            // Retry logic with exponential backoff for API calls
+            const maxRetries = 5;
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${MY_API_KEY}`;
+                    
+                    const response = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: "image/jpeg", data: base64Image } }] }]
+                        })
+                    });
+
+                    const data = await response.json();
+                    
+                    if (data.error) {
+                         if (data.error.message.includes("is not found") || data.error.message.includes("Invalid API Key")) {
+                            throw new Error(data.error.message);
+                        }
+                        throw new Error("Temporary API Error. Retrying...");
+                    }
+                    
+                    // 1. Get raw text
+                    let rawText = data.candidates[0].content.parts[0].text;
+                    
+                    // 2. Extract JSON block (robustly)
+                    let jsonText = extractJsonBlock(rawText);
+
+                    // 3. CRITICAL STEP: THAI NUMERAL CONVERSION 
+                    // Convert Thai numerals to Arabic numerals in the cleaned JSON string
+                    jsonText = thaiToArab(jsonText); 
+                    
+                    // 4. Parse the final cleaned and converted JSON
+                    const result = JSON.parse(jsonText);
+
+                    // ใส่ค่าลงในฟอร์มตาม field ใหม่
+                    document.getElementById('res-case-no').value = result.case_number || '-';
+                    document.getElementById('res-seized-item-number').value = result.seized_item_number || '-';
+                    document.getElementById('res-suspect').value = result.suspect_name || '-';
+                    document.getElementById('res-suspect-id').value = result.suspect_id || '-';
+                    document.getElementById('res-arrest-date').value = result.arrest_date || '-';
+                    document.getElementById('res-incident-date').value = result.incident_date || '-';
+                    document.getElementById('res-charges').value = result.charges || '-';
+                    document.getElementById('res-officer').value = result.officer || '-';
+                    document.getElementById('res-seized-items').value = result.seized_items || '-';
+
+                    // ซ่อน Loading และอัพเดทสถานะ
+                    document.getElementById('loading-overlay').classList.add('hidden');
+                    document.getElementById('result-form').classList.remove('opacity-50', 'pointer-events-none');
+                    statusBadge.innerText = "เสร็จสิ้น";
+                    statusBadge.className = "px-2 py-1 rounded text-xs font-medium bg-green-500 text-white";
+                    return; // ออกจาก Loop เมื่อสำเร็จ
+
+                } catch (error) {
+                    if (i === maxRetries - 1 || !error.message.includes("Temporary API Error")) {
+                        // ถ้าพยายามจนครบ หรือไม่ใช่ข้อผิดพลาดชั่วคราว ให้แสดงข้อความและหยุด
+                        alert('เกิดข้อผิดพลาดในการวิเคราะห์: ' + error.message);
+                        document.getElementById('loading-overlay').classList.add('hidden');
+                        statusBadge.innerText = "Error";
+                        statusBadge.className = "px-2 py-1 rounded text-xs font-medium bg-red-100 text-red-600";
+                        return;
+                    }
+                    
+                    // หน่วงเวลาตาม Exponential Backoff
+                    const delay = Math.pow(2, i) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        }
+        
+        // --- UTILITY: Copy to Clipboard ---
+        function copyAllJSON() {
+             const data = {
+                "1. เลขคดี/เลขคดีอาญา": document.getElementById('res-case-no').value,
+                "2. บัญชีของกลางลำดับที่": document.getElementById('res-seized-item-number').value,
+                "3. ชื่อผู้ต้องหา": document.getElementById('res-suspect').value,
+                "3.1 เลขบัตรประจำตัวประชาชน": document.getElementById('res-suspect-id').value,
+                "4. วันที่จับกุม": document.getElementById('res-arrest-date').value,
+                "5. วันที่เกิดเหตุ": document.getElementById('res-incident-date').value,
+                "6. ข้อหา/ข้อกล่าวหา": document.getElementById('res-charges').value,
+                "7. ชื่อผู้จับ (สั่งการ)": document.getElementById('res-officer').value,
+                "8. พร้อมด้วยของกลาง": document.getElementById('res-seized-items').value,
+            };
+            
+            // ใช้ document.execCommand('copy') สำหรับ iFrame Compatibility
+            const tempTextArea = document.createElement('textarea');
+            tempTextArea.value = JSON.stringify(data, null, 2);
+            document.body.appendChild(tempTextArea);
+            tempTextArea.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempTextArea);
+            
+            alert('คัดลอกข้อมูล JSON ไปยัง Clipboard แล้ว');
+        }
+    </script>
+</body>
+</html>
